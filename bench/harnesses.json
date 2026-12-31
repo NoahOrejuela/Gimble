@@ -1,0 +1,5 @@
+{
+  "reins":    {"url": "https://github.com/NoahOrejuela/Reins-Harness", "commit": "daa7d907b40bb16a1ba5db36a647b57a4d83bca2", "module": "reins"},
+  "graftlab": {"url": "https://github.com/NoahOrejuela/GraftLab", "commit": "46f814733f2c12e6caa2561900a43dfbdbe1732f", "module": "graftlab"},
+  "fletch":   {"url": "https://github.com/NoahOrejuela/Fletch", "commit": "71d0fbad8258257f81b7109e9b73d0594a5f65ef", "module": "fletch"}
+}
