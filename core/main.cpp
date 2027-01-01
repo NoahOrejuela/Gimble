@@ -19,6 +19,7 @@
 #define IS_TTY isatty(0)
 #endif
 
+#include "api.hpp"
 #include "policy.hpp"
 #include "process.hpp"
 #include "vendor/json.hpp"
@@ -27,7 +28,12 @@
 
 namespace fs = std::filesystem;
 using nlohmann::json;
+using gimble::Model;
 using gimble::Process;
+using gimble::Turn;
+using gimble::clip;
+using gimble::dump;
+using gimble::env;
 using gimble::Risk;
 using Clock = std::chrono::steady_clock;
 
@@ -55,7 +61,7 @@ static json parameters(std::initializer_list<std::tuple<const char*, json, bool>
 static json text(const char* about) { return {{"type", "string"}, {"description", about}}; }
 
 static json tool(const char* name, const char* about, json params) {
-    return {{"type", "function"}, {"function", {{"name", name}, {"description", about}, {"parameters", params}}}};
+    return {{"name", name}, {"description", about}, {"parameters", params}};
 }
 
 static json tools() {
@@ -83,11 +89,6 @@ static json tools() {
     });
 }
 
-struct Model {
-    std::string name, base_url, model, key;
-    json extra = json::object();
-};
-
 struct Job {
     fs::path dir, state, harness;
     json config;
@@ -99,65 +100,12 @@ struct Job {
     void note(const std::string& kind, json body) {
         body["kind"] = kind;
         body["time"] = static_cast<long>(std::time(nullptr));
-        log << body.dump(-1, ' ', false, json::error_handler_t::replace) << std::endl;
+        log << dump(body) << std::endl;
     }
 };
 
-static std::string env(const std::string& name) {
-    const char* v = name.empty() ? nullptr : std::getenv(name.c_str());
-    return v ? v : "";
-}
-
-static std::string clip(const std::string& s, size_t n) { return s.size() <= n ? s : s.substr(0, n) + "..."; }
-
-// The system's curl does the web request, so https works everywhere. The key goes in over a pipe, never as an argument.
-static json chat(const Model& m, const json& messages, Job& job) {
-    json body = {{"model", m.model}, {"messages", messages}, {"tools", tools()}};
-    body.update(m.extra);
-    fs::path file = job.state / "request.json";
-    { std::ofstream(file) << body.dump(-1, ' ', false, json::error_handler_t::replace); }
-    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
-    long left = std::chrono::duration_cast<std::chrono::seconds>(job.end - Clock::now()).count();
-    if (left < 1) throw std::runtime_error("out of time");
-    Process curl({"curl", "-sS", "--max-time", std::to_string(left), "-K", "-"}, true);
-    auto quoted = [](std::string s) {                       // curl's config syntax
-        std::string out = "\"";
-        for (char c : s) { if (c == '"' || c == '\\') out += '\\'; if (c != '\n' && c != '\r') out += c; }
-        return out + "\"";
-    };
-    std::string settings = "url = " + quoted(m.base_url + "/chat/completions") + "\nheader = \"Content-Type: application/json\"\n"
-                           "data-binary = " + quoted("@" + file.string()) + "\n";
-    if (!m.key.empty()) settings += "header = " + quoted("Authorization: Bearer " + m.key) + "\n";
-    curl.send(settings);
-    auto [out, code] = curl.finish();
-    fs::remove(file);
-    if (code) throw std::runtime_error("cannot reach the " + m.name + " model at " + m.base_url + ": " + clip(out, 300));
-    json got = json::parse(out, nullptr, false);
-    if (!got.is_object() || !got.contains("choices") || got["choices"].empty())
-        throw std::runtime_error("the " + m.name + " model answered: " + clip(out, 400));
-    if (got.contains("usage") && got["usage"].is_object()) {
-        job.tokens_in += got["usage"].value("prompt_tokens", 0L);
-        job.tokens_out += got["usage"].value("completion_tokens", 0L);
-    }
-    ++job.calls;
-    return got["choices"][0]["message"];
-}
-
-// Shortens the oldest tool results once the talk is too long for a small model. The newest four stay whole.
-static void trim(json& messages, size_t most) {
-    size_t size = 0;
-    for (const auto& m : messages) size += m.dump(-1, ' ', false, json::error_handler_t::replace).size();
-    for (size_t i = 2; size > most && i + 8 < messages.size(); ++i) {
-        auto& m = messages[i];
-        if (m.value("role", "") != "tool" || !m["content"].is_string() || m["content"].get<std::string>().size() < 500) continue;
-        std::string was = m["content"];
-        size -= was.size() - 300;
-        m["content"] = was.substr(0, 250) + "\n(older result shortened; ask again if you need it)";
-    }
-}
-
 static json ask(Process& worker, const std::string& tool, const json& args) {
-    worker.send(json{{"tool", tool}, {"args", args}}.dump(-1, ' ', false, json::error_handler_t::replace) + "\n");
+    worker.send(dump(json{{"tool", tool}, {"args", args}}) + "\n");
     return json::parse(worker.line());
 }
 
@@ -184,8 +132,10 @@ static bool person_agrees(const gimble::Verdict& v) {
 // One attempt with one model. Returns {status, answer, message, approval?}.
 static json attempt(const Model& model, const std::string& wish, Process& worker, Job& job, int steps) {
     json card = ask(worker, "card", json::object());
-    json messages = json::array({{{"role", "system"}, {"content", std::string(RULES) + "\n\n" + card["text"].get<std::string>()}},
-                                 {{"role", "user"}, {"content", wish + "\n\nThe job folder holds:\n" + card["job"].get<std::string>()}}});
+    std::string system = std::string(RULES) + "\n\n" + card["text"].get<std::string>();
+    std::vector<Turn> talk;
+    auto tell = [&](const std::string& text) { Turn t{Turn::person}; t.text = text; talk.push_back(t); };
+    tell(wish + "\n\nThe job folder holds:\n" + card["job"].get<std::string>());
     bool reviewed = false;
     int muddled = 0;
     std::string last;
@@ -193,31 +143,27 @@ static json attempt(const Model& model, const std::string& wish, Process& worker
     for (int step = 0; step < steps; ++step) {
         if (Clock::now() > job.end) return {{"status", "failed"}, {"message", "ran out of time"}, {"answer", json::object()}};
         if (job.calls >= job.calls_max) return {{"status", "failed"}, {"message", "used up the calls allowed for one job"}, {"answer", json::object()}};
-        trim(messages, job.config.value("context_chars", 48000));
-        json said = chat(model, messages, job);
-        said.erase("reasoning_content");
-        if (!said.contains("content") || said["content"].is_null()) said["content"] = "";
-        // Servers refuse a conversation that holds broken JSON, so a call cut off half-way is kept without its arguments.
-        json clean = said;
-        if (clean.contains("tool_calls") && clean["tool_calls"].is_array())
-            for (auto& c : clean["tool_calls"]) {
-                json& a = c["function"]["arguments"];
-                if (!a.is_string()) a = a.dump();
-                if (!json::parse(a.get<std::string>(), nullptr, false).is_object()) a = "{}";
-            }
-        messages.push_back(clean);
-        job.note("model", {{"mode", model.name}, {"said", said}});
-        if (!said.contains("tool_calls") || !said["tool_calls"].is_array() || said["tool_calls"].empty()) {
+        gimble::trim(model, talk);
+        long left = std::chrono::duration_cast<std::chrono::seconds>(job.end - Clock::now()).count();
+        Turn said = gimble::chat(model, system, talk, tools(), job.state, left);
+        ++job.calls;
+        job.tokens_in += said.tokens_in;
+        job.tokens_out += said.tokens_out;
+        json noted = json::array();
+        for (const auto& c : said.calls) noted.push_back({{"name", c.name}, {"arguments", c.arguments}});
+        job.note("model", {{"mode", model.mode}, {"text", said.text}, {"calls", noted}});
+        if (!said.refused.empty()) return {{"status", "failed"}, {"message", "the model would not do this: " + said.refused}, {"answer", json::object()}};
+        if (!said.raw.empty()) talk.push_back(said);
+        if (said.calls.empty()) {
             if (++muddled > 2) return {{"status", "failed"}, {"message", "the model stopped using its tools"}, {"answer", json::object()}};
-            messages.push_back({{"role", "user"}, {"content", "Use a tool for the next step, or call finish if everything is done."}});
+            tell("Use a tool for the next step, or call finish if everything is done.");
             continue;
         }
-        for (const auto& call : said["tool_calls"]) {
-            std::string name = call["function"].value("name", ""), raw = call["function"]["arguments"].is_string()
-                ? call["function"]["arguments"].get<std::string>() : call["function"]["arguments"].dump();
+        for (const auto& call : said.calls) {
+            const std::string &name = call.name, &raw = call.arguments;
             json args = json::parse(raw.empty() ? "{}" : raw, nullptr, false), result;
-            if (!args.is_object()) {
-                result = {{"ok", false}, {"text", "error: the arguments are not valid JSON. If they were long, they were cut off: write less at once."}};
+            if (said.cut || !args.is_object()) {
+                result = {{"ok", false}, {"text", "error: not run. The arguments are cut off or not valid JSON. If they were long, write less at once."}};
             } else if (name == "finish") {
                 std::string status = word(args, "status", "done");
                 if (status == "done" && !reviewed) {
@@ -242,7 +188,7 @@ static json attempt(const Model& model, const std::string& wish, Process& worker
                 if (!go) result = {{"ok", false}, {"text", "NOT DONE. This step needs the person's approval: " + verdict.action +
                                    ". Use another way if the job does not need it. Otherwise finish with status needs_approval."}};
                 else result = ask(worker, name, args);
-                std::cerr << "  " << name << " " << clip(args.dump(-1, ' ', false, json::error_handler_t::replace), 140)
+                std::cerr << "  " << name << " " << clip(dump(args), 140)
                           << (go ? "" : "  [needs approval]") << "\n";
             }
             std::string said_back = result["text"];
@@ -251,7 +197,10 @@ static json attempt(const Model& model, const std::string& wish, Process& worker
             if (repeats >= 4) return {{"status", "failed"}, {"message", "the model kept repeating one step"}, {"answer", json::object()}};
             if (repeats) said_back += "\n(You just did exactly this. Do something else, or finish.)";
             job.note("step", {{"tool", name}, {"args", args.is_discarded() ? json(raw) : args}, {"ok", result["ok"]}, {"result", clip(said_back, 2000)}});
-            messages.push_back({{"role", "tool"}, {"tool_call_id", call.value("id", "")}, {"name", name}, {"content", said_back}});
+            Turn back{Turn::tool};
+            back.id = call.id;
+            back.text = said_back;
+            talk.push_back(back);
         }
     }
     return {{"status", "failed"}, {"message", "did not finish in " + std::to_string(steps) + " steps"}, {"answer", json::object()}};
@@ -262,17 +211,6 @@ static json load_config(const fs::path& file) {
     std::ostringstream out;
     out << toml::json_formatter{toml::parse_file(file.string())};
     return json::parse(out.str());
-}
-
-static Model pick(const json& config, const std::string& mode) {
-    if (!config.contains(mode)) throw std::runtime_error("gimble.toml has no [" + mode + "] section");
-    const json& c = config[mode];
-    Model m{mode, c.value("base_url", ""), c.value("model", ""), env(c.value("api_key_env", "")), c.value("extra", json::object())};
-    if (m.base_url.empty() || m.model.empty()) throw std::runtime_error("[" + mode + "] needs base_url and model");
-    while (m.base_url.back() == '/') m.base_url.pop_back();
-    if (c.contains("api_key_env") && m.key.empty())
-        throw std::runtime_error(mode + " mode needs an API key in the environment variable " + c["api_key_env"].get<std::string>());
-    return m;
 }
 
 int main(int argc, char** argv) try {
@@ -318,7 +256,7 @@ int main(int argc, char** argv) try {
         "python3"
 #endif
         : env("GIMBLE_PYTHON");
-    Process worker({python, (root / "worker" / "run.py").string(), "--job", job.dir.string(), "--state", job.state.string(),
+    Process worker({python, "-X", "utf8", (root / "worker" / "run.py").string(), "--job", job.dir.string(), "--state", job.state.string(),
                     "--harness", harness}, false);
     json ready = json::parse(worker.line());
     if (!ready["ok"]) throw std::runtime_error(ready["text"].get<std::string>());
@@ -328,7 +266,7 @@ int main(int argc, char** argv) try {
     std::string used = mode == "medium" ? "medium" : "light";
     job.note("start", {{"wish", wish}, {"mode", mode}, {"harness", harness}});
     try {
-        out = attempt(pick(job.config, used), wish, worker, job, steps);
+        out = attempt(gimble::read_model(job.config, used), wish, worker, job, steps);
     } catch (const std::runtime_error& e) {             // no key, no server, out of time
         out = {{"status", "failed"}, {"message", e.what()}, {"answer", json::object()}};
     }
@@ -337,7 +275,7 @@ int main(int argc, char** argv) try {
                   << ", trying medium\n";
         used = "medium";
         try {
-            out = attempt(pick(job.config, used), wish, worker, job, steps);
+            out = attempt(gimble::read_model(job.config, used), wish, worker, job, steps);
         } catch (const std::runtime_error& e) {
             out = {{"status", "failed"}, {"message", e.what()}, {"answer", json::object()}};
         }

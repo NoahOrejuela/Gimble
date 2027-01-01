@@ -59,7 +59,7 @@ def readme(text: str) -> str:
 
 
 def help_text(root: Path, module: str, *args) -> str:
-    env = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1", "COLUMNS": "110"}
+    env = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "COLUMNS": "110"}
     try:
         done = subprocess.run([sys.executable, "-m", module, *args, "--help"], env=env, capture_output=True, text=True,
                               timeout=30, stdin=subprocess.DEVNULL)
@@ -102,7 +102,7 @@ def card(root: Path, cache: Path) -> dict:
 
 def show(c: dict) -> str:
     """The card as the model reads it."""
-    lists = "\n".join(f"{label}: {", ".join("HARNESS/" + f for f in c[key])}" for label, key in
+    lists = "\n".join(f"{label}: {', '.join('HARNESS/' + f for f in c[key])}" for label, key in
                       (("Docs", "docs"), ("Settings and examples", "settings"), ("Example plugins", "plugins"),
                        ("Code", "code")) if c[key])
     return (f"THE HARNESS: {c['name']}, run as `{c['run']}`\n{lists}\n\n"

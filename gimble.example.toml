@@ -1,20 +1,30 @@
 # Copy this to gimble.toml, or point GIMBLE_CONFIG at it.
 mode = "light"                       # light: on this computer. medium: an API. auto: light first, medium if that fails.
-context_chars = 48000                # older results are shortened beyond this; about four characters to a token
 
-[light]                              # any OpenAI-compatible server on this computer: llama-server, Ollama, LM Studio
+# [light] and [medium] take the same settings, and no provider is built in. `api` is the format the provider speaks:
+#   chat        OpenAI's Chat Completions. Most providers and local servers speak it. Used if you leave `api` out.
+#   responses   OpenAI's Responses, which its newest models need
+#   anthropic   Anthropic's Messages
+
+[light]                              # a server on this computer: llama-server, Ollama, LM Studio
 base_url = "http://127.0.0.1:8080/v1"
 model = "local"
+context_chars = 48000                # older results are shortened beyond this; about four characters to a token. chat only
 
-[light.extra]                        # sent with every request
+[light.extra]                        # sent with every request, for anything this provider or model understands
 temperature = 0.2
 max_tokens = 2048
 chat_template_kwargs = { enable_thinking = false }
 
 [medium]
-base_url = "https://api.example.com/v1"
+api = "chat"
+base_url = "https://api.example.com/v1"   # up to the part before /chat/completions, /responses or /messages
 model = "your-model"
 api_key_env = "GIMBLE_API_KEY"       # the NAME of the variable that holds the key. Never put the key itself here.
+# url = "https://..."                # the whole address, for a provider with its own paths. Replaces base_url.
+# key_header = "api-key: {key}"      # if the provider wants the key somewhere else than usual
+# [medium.headers]                   # any other headers
+# X-Example = "value"
 
 [limits]
 minutes_per_job = 30

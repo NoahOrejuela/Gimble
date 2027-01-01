@@ -150,10 +150,13 @@ def call_agent(command: str, ctx: Ctx, timeout: float):
         except subprocess.TimeoutExpired:
             raise Failed(f"ran out of time ({timeout:.0f} s)") from None
         finally:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def attempt(task: Task, act: Callable, keep: Path | None = None) -> dict:

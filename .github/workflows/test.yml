@@ -1,0 +1,27 @@
+name: test
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cmake -B build && cmake --build build --config Release
+        shell: bash
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - name: agent loop, all request formats
+        if: ${{ !cancelled() }}
+        run: python core/tests/test_loop.py
+      - name: benchmark graders
+        if: ${{ !cancelled() }}
+        run: python -m bench fetch && python -m unittest discover -s bench/tests -t .
+        shell: bash

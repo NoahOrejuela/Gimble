@@ -25,6 +25,22 @@ def finish(status="done", **more):
     return call("finish", status=status, answer=more.pop("answer", {}), message="m", **more)
 
 
+def as_provider(api, m, n):
+    """The same reply as each format gives it, with the signed reasoning that has to come back untouched."""
+    calls = [(f"c{n}", c["function"]["name"], c["function"]["arguments"]) for c in m.get("tool_calls") or []]
+    if api == "anthropic":
+        return {"content": [{"type": "thinking", "thinking": "", "signature": f"s{n}"}]
+                + ([{"type": "text", "text": m["content"]}] if m["content"] else [])
+                + [{"type": "tool_use", "id": i, "name": f, "input": json.loads(a)} for i, f, a in calls],
+                "stop_reason": "tool_use" if calls else "end_turn", "usage": {"input_tokens": 10, "output_tokens": 1}}
+    if api == "responses":
+        return {"status": "completed", "output": [{"type": "reasoning", "id": f"r{n}", "summary": [], "encrypted_content": f"s{n}"}]
+                + ([{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": m["content"]}]}] if m["content"] else [])
+                + [{"type": "function_call", "call_id": i, "name": f, "arguments": a} for i, f, a in calls],
+                "usage": {"input_tokens": 10, "output_tokens": 1}}
+    return {"choices": [{"message": m}], "usage": {"prompt_tokens": 10, "completion_tokens": 1}}
+
+
 class Loop(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -39,9 +55,9 @@ class Loop(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def go(self, light, medium=(), mode="light", key="sk-test-1"):
+    def go(self, light, medium=(), mode="light", key="sk-test-1", api="chat", more="", status=200):
         """Run one job. Each script is the list of replies that model gives."""
-        self.seen = {"light": [], "medium": []}
+        self.seen, self.replies = {"light": [], "medium": []}, []
         scripts = {"light": list(light), "medium": list(medium)}
         outer = self
 
@@ -52,10 +68,14 @@ class Loop(unittest.TestCase):
             def do_POST(self):
                 which = self.path.split("/")[1]
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-                outer.seen[which].append({"body": body, "auth": self.headers.get("authorization")})
+                outer.seen[which].append({"body": body, "auth": self.headers.get("authorization"),
+                                          "path": self.path, "headers": dict(self.headers)})
                 reply = scripts[which].pop(0) if scripts[which] else {"role": "assistant", "content": "hm"}
-                out = json.dumps({"choices": [{"message": reply}], "usage": {"prompt_tokens": 10, "completion_tokens": 1}}).encode()
-                self.send_response(200)
+                if which == "light" or "raw" not in reply:
+                    reply = as_provider(api if which == "medium" else "chat", reply, len(outer.seen[which]))
+                outer.replies.append(reply)
+                out = json.dumps(reply.get("raw", reply)).encode()
+                self.send_response(status)
                 self.send_header("content-length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)
@@ -65,12 +85,12 @@ class Loop(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
         (self.dir / "gimble.toml").write_text(
             f'[light]\nbase_url = "{base}/light"\nmodel = "l"\n[medium]\nbase_url = "{base}/medium"\nmodel = "m"\n'
-            'api_key_env = "TEST_KEY"\n[limits]\nsteps = 10\n')
+            f'api_key_env = "TEST_KEY"\napi = "{api}"\n{more.replace("BASE", base)}\n[limits]\nsteps = 10\n')
         env = {**os.environ, "GIMBLE_STATE": str(self.dir / "state"), "GIMBLE_CONFIG": str(self.dir / "gimble.toml")}
         env.pop("TEST_KEY", None)
         if key:
             env["TEST_KEY"] = key
-        done = subprocess.run([ROOT / "build" / "gimble", "--mode", mode, "--answer", "answer.json", "--harness",
+        done = subprocess.run([ROOT / "build" / ("gimble.exe" if os.name == "nt" else "gimble"), "--mode", mode, "--answer", "answer.json", "--harness",
                                self.dir / "toy-src", "do it"], cwd=self.job, env=env, capture_output=True, text=True,
                               timeout=60, stdin=subprocess.DEVNULL)
         server.shutdown()
@@ -153,6 +173,75 @@ class Loop(unittest.TestCase):
     def test_a_stuck_model_is_stopped(self):
         code, got = self.go([call("read", path="a.txt")] * 20)
         self.assertEqual((code, got["status"]), (1, "failed"))
+
+    def test_every_format_does_the_same_job(self):
+        script = [call("read", path="a.txt"), {"role": "assistant", "content": "thinking aloud"},
+                  call("edit", path="a.txt", old="one", new="two"), *[finish(answer={"n": 2})] * 2]
+        for api, path, talk in (("chat", "/chat/completions", "messages"), ("responses", "/responses", "input"),
+                                ("anthropic", "/messages", "messages")):
+            with self.subTest(api):
+                (self.job / "a.txt").write_text("one\n")
+                code, got = self.go([], script, mode="medium", api=api)
+                self.assertEqual((code, got["status"], got["answer"]), (0, "done", {"n": 2}), self.out)
+                self.assertEqual((self.job / "a.txt").read_text(), "two\n")
+                self.assertEqual(got["usage"], {"calls": 5, "tokens_in": 50, "tokens_out": 5})
+                self.assertEqual(self.seen["medium"][0]["path"], "/medium" + path)
+                for before, after in zip(self.seen["medium"], self.seen["medium"][1:]):     # history is only added to
+                    self.assertEqual(after["body"][talk][:len(before["body"][talk])], before["body"][talk])
+                last = json.dumps(self.seen["medium"][-1]["body"][talk])
+                if api != "chat":
+                    for n in range(1, 5):
+                        self.assertIn(f'"s{n}"', last)
+                if api == "responses":
+                    b = self.seen["medium"][-1]["body"]
+                    self.assertIs(b["store"], False)
+                    self.assertEqual({t["type"] for t in b["tools"]}, {"function"})
+                    self.assertEqual([i["call_id"] for i in b["input"] if i.get("type") == "function_call_output"], ["c1", "c3", "c4"])
+                if api == "anthropic":
+                    b = self.seen["medium"][-1]["body"]
+                    self.assertEqual([m["role"] for m in b["messages"]], ["user", "assistant"] * 4 + ["user"])
+                    self.assertEqual(b["messages"][2]["content"][0]["tool_use_id"], "c1")
+                    self.assertIn("input_schema", b["tools"][0])
+                    sent = {k.lower(): v for k, v in self.seen["medium"][0]["headers"].items()}
+                    self.assertEqual(sent["x-api-key"], "sk-test-1")
+                    self.assertIn("anthropic-version", sent)
+                    self.assertNotIn("authorization", sent)
+
+    def test_a_provider_with_its_own_address_and_headers(self):
+        more = ('url = "BASE/medium/deployments/x?api-version=1"\nkey_header = "api-key: {key}"\n'
+                '[medium.headers]\nX-Team = "a \\"b\\""\n[medium.extra]\nreasoning_effort = "low"')
+        code, got = self.go([], [finish()] * 2, mode="medium", more=more)
+        one = self.seen["medium"][0]
+        sent = {k.lower(): v for k, v in one["headers"].items()}
+        self.assertEqual((code, one["path"]), (0, "/medium/deployments/x?api-version=1"), self.out)
+        self.assertEqual((sent["api-key"], sent["x-team"], one["auth"]), ("sk-test-1", 'a "b"', None))
+        self.assertEqual(one["body"]["reasoning_effort"], "low")
+
+    def test_settings_that_cannot_work_are_explained(self):
+        for more, why in (('url = "http://example.com/v1"', "unencrypted"), ('key_header = "api-key"', "{key}")):
+            code, got = self.go([], [], mode="medium", more=more)
+            self.assertIn(why, got["message"])
+            self.assertEqual(self.seen["medium"], [])
+        self.assertIn("chat, responses or anthropic", self.go([], [], mode="medium", api="soap")[1]["message"])
+
+    def test_provider_errors_and_refusals_are_reported(self):
+        _, got = self.go([], [{"raw": {"error": {"message": "no such model"}}}], mode="medium", status=404)
+        self.assertIn("404: no such model", got["message"])
+        self.assertNotIn("sk-test-1", json.dumps(got) + self.out)
+        _, got = self.go([], [{"raw": {"content": [], "stop_reason": "refusal", "stop_details": {"explanation": "not that"}}}],
+                         mode="medium", api="anthropic")
+        self.assertIn("not that", got["message"])
+
+    def test_a_call_cut_off_by_the_length_limit_is_not_run(self):
+        half = {"raw": {"stop_reason": "max_tokens", "content": [{"type": "tool_use", "id": "h", "name": "write",
+                                                                "input": {"path": "half.txt", "content": "ha"}}]}}
+        self.go([], [half, finish("failed")], mode="medium", api="anthropic")
+        self.assertFalse((self.job / "half.txt").exists())
+
+    def test_line_ends_are_kept(self):
+        (self.job / "w.txt").write_bytes(b"one\r\ntwo\r\n")
+        self.go([call("edit", path="w.txt", old="one\ntwo", new="1\n2"), finish("failed")])
+        self.assertEqual((self.job / "w.txt").read_bytes(), b"1\r\n2\r\n")
 
 
 if __name__ == "__main__":

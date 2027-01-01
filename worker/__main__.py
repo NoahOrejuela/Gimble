@@ -30,6 +30,25 @@ def cut(text: str, hint="") -> str:
     return text if len(text) <= MOST else text[:MOST] + f"\n(cut short at {MOST} characters{hint})"
 
 
+def load(path: Path) -> tuple[str, str]:
+    """A file's text with plain line ends, and the line end it uses."""
+    text = path.read_bytes().decode(TEXT)
+    return text.replace("\r\n", "\n"), "\r\n" if "\r\n" in text else "\n"
+
+
+def store(path: Path, text: str, end="\n"):
+    path.write_bytes(text.replace("\n", end).encode(TEXT))
+
+
+def split(command: str) -> list[str]:
+    """Shell words. On Windows a backslash is part of a path."""
+    if os.name != "nt":
+        return shlex.split(command)
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=False)
+    lexer.whitespace_split, lexer.escape, lexer.commenters = True, "", ""
+    return [*lexer]
+
+
 class Worker:
     def __init__(self, job: Path, state: Path, harness: Path):
         self.job, self.state, self.harness = job.resolve(), state.resolve(), harness.resolve()
@@ -123,7 +142,7 @@ class Worker:
 
     def edit(self, path, old, new) -> str:
         p = self.find(path)
-        text = p.read_text(encoding=TEXT) if p.is_file() else None
+        text, end = load(p) if p.is_file() else (None, "")
         if text is None:
             raise Trouble(f"there is no file {path}; use write to make one")
         if old == new:
@@ -132,26 +151,26 @@ class Worker:
             raise Trouble(f"`old` is in {path} {text.count(old) if old else 0} times; it must be there exactly once. "
                           "Copy it from the file, with more of the lines around it if needed.")
         self.keep(p)
-        p.write_text(text.replace(old, new), encoding=TEXT)
+        store(p, text.replace(old, new), end)
         return f"changed {path}"
 
     def write(self, path, content) -> str:
         p = self.find(path)
         self.keep(p)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding=TEXT)
+        store(p, content)
         return f"wrote {path} ({len(content)} characters)"
 
     def harness_run(self, args, stdin="") -> str:
-        args = shlex.split(args) if isinstance(args, str) else [str(a) for a in args]
+        args = split(args) if isinstance(args, str) else [str(a) for a in args]
         while args and (args[0] in ("python", "python3", "-m", self.card["name"]) or args[0].endswith("/python3")):
             args.pop(0)                                 # models often repeat the whole command
-        env = {**os.environ, "PYTHONPATH": str(self.harness), "PYTHONDONTWRITEBYTECODE": "1", "TERM": "dumb",
+        env = {**os.environ, "PYTHONPATH": str(self.harness), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "TERM": "dumb",
                "COLUMNS": "110"}
         try:
             done = subprocess.run([sys.executable, "-m", self.card["name"], *args], cwd=self.job, env=env, timeout=120,
                                   input=stdin if not stdin or stdin.endswith("\n") else stdin + "\n",
-                                  capture_output=True, text=True, errors="replace")
+                                  capture_output=True, encoding=TEXT, errors="replace")
         except subprocess.TimeoutExpired:
             raise Trouble("it was still running after 120 s, so it was stopped. If it is a service, look for a command "
                           "that starts it in the background.") from None
