@@ -64,19 +64,19 @@ class Ctx:
 
     def env(self) -> dict:
         return {**os.environ, "HARNESS_DIR": str(self.source), "PYTHONPATH": str(self.source),
-                "PYTHONDONTWRITEBYTECODE": "1", "XDG_STATE_HOME": str(self.dir / ".state"),
+                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "XDG_STATE_HOME": str(self.dir / ".state"),
                 "TERM": "dumb"}
 
     def run(self, *args, **kw) -> subprocess.CompletedProcess:
         """Run the pinned harness: ctx.run("lebel", "verify", "log")."""
         kw.setdefault("cwd", self.dir)
         return subprocess.run([sys.executable, "-m", PINS[self.harness]["module"], *map(str, args)], env=self.env(),
-                              capture_output=True, text=True, timeout=120, **kw)
+                              capture_output=True, encoding="utf-8", timeout=120, **kw)
 
     def python(self, code: str, *args) -> str:
         """Run code against the pinned harness, away from the agent's folder so nothing there can shadow a module."""
         done = subprocess.run([sys.executable, "-c", code, *map(str, args)], env=self.env(), cwd=self.source,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, encoding="utf-8", timeout=120)
         if done.returncode:
             raise Failed(f"the harness refuses it: {(done.stderr.strip().splitlines() or ['no message'])[-1]}")
         return done.stdout

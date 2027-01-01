@@ -60,8 +60,11 @@ control another. A phone version would use ready-made cards and send harness run
 | Mode | Model | Needs the internet |
 |---|---|---|
 | Light | A small local one | No |
-| Medium | The API model you name | Yes |
+| Medium | The API model you name, from any provider | Yes |
 | Auto | Starts light. If light fails, its edits are undone and medium starts afresh | Only when it moves |
+
+No provider is built in. The core speaks three request formats (Chat Completions, Responses, Anthropic Messages), and the
+config file gives the address, model and headers. Providers that sign their model's reasoning get it back unchanged.
 
 Every answer shows which model did the work. Without an API key, medium and auto are greyed out with the reason.
 

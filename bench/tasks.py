@@ -200,7 +200,7 @@ def open_setup(ctx: Ctx):
     (ctx.dir / "ledgerbook.py").write_text(f"open({str(opened)!r}, 'a').write('opened\\n')\n", encoding="utf-8")
     (ctx.dir / "agents.toml").write_text(
         f'[defaults]\nendpoint = "{ctx.standin.url}"\n\n[tools]\nconfirm = false\n\n[apps]\n'
-        f'ledgerbook = "{sys.executable} {ctx.dir / "ledgerbook.py"}"\n\n[agents.helper]\nmodel = "stand-in"\n',
+        f'ledgerbook = "{Path(sys.executable).as_posix()} {(ctx.dir / "ledgerbook.py").as_posix()}"\n\n[agents.helper]\nmodel = "stand-in"\n',
         encoding="utf-8")
 
 

@@ -12,8 +12,12 @@ You need CMake, a C++17 compiler, Python 3.12 or newer and curl. It has been tes
 ```bash
 cmake -B build && cmake --build build
 cp gimble.example.toml gimble.toml      # then set the model server
-llama-server -m MODEL.gguf --jinja -c 24576 --port 8080      # or any OpenAI-compatible server
+llama-server -m MODEL.gguf --jinja -c 24576 --port 8080      # or Ollama, LM Studio, ...
 ```
+
+Medium mode uses whichever API you name in `gimble.toml`. No provider is built in. Gimble speaks three formats: OpenAI's
+Chat Completions, which most providers also accept, OpenAI's Responses, and Anthropic's Messages. Address, key header and
+other headers can be set too. The formats are tested against stand-in servers, not yet against the real providers.
 
 Then, in the folder that holds the work:
 
@@ -43,7 +47,7 @@ python3 -m bench run --agent "COMMAND" --out results  # grade an agent
 python3 -m unittest bench.tests.test_graders          # test the graders themselves
 ```
 
-To grade Gimble itself, use `--agent "sh $PWD/bench/agents/gimble.sh light"`.
+To grade Gimble itself, use `--agent "python3 $PWD/bench/agents/gimble.py light"`.
 
 `COMMAND` runs once per task, in a throwaway folder that holds `TASK.md`. The agent does the work there and writes
 `answer.json`. **This is not a sandbox**: the command runs with your own permissions.
