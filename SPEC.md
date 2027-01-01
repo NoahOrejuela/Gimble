@@ -116,7 +116,7 @@ First targets, which are guesses until real models have been scored:
 | Auto | As many as medium, with fewer API calls | 0 |
 
 What it does not measure yet: harnesses outside these three, a Fletch investigation with a real model, a GraftLab run on
-a real model, clicking and typing on a real screen, and Windows. The tasks and answers are public, so a model could have
+a real model, and clicking and typing on a real screen. The tasks and answers are public, so a model could have
 seen them. A private set would be needed to rule that out.
 
 ## Where the prototype stands
@@ -142,7 +142,7 @@ Not built yet:
 - running the local model inside the core: light mode talks to a model server on this computer
 - clicking, typing and reading the screen, and the interface
 - deleting a file Gimble made itself: in one run the 4B made a file in the wrong place and could not remove it
-- harnesses that are not Python packages, and Windows, which the core is written for but has not been built on
+- harnesses that are not Python packages
 
 ## Next
 

@@ -7,7 +7,8 @@ window yet. The [design](SPEC.md) says where it is going and how it scores so fa
 
 ## Try it
 
-You need CMake, a C++17 compiler, Python 3.12 or newer and curl. It has been tested on Linux only.
+You need CMake, a C++17 compiler, Python 3.12 or newer and curl. Each push is
+built and tested on Linux, Windows and macOS. On Windows, run the commands in Git Bash, with `python` for `python3`.
 
 ```bash
 cmake -B build && cmake --build build
@@ -38,7 +39,7 @@ Tests: `build/test_policy` and `python3 -m unittest core/tests/test_loop.py`. Ne
 
 Thirteen tasks on three harnesses, pinned to exact commits: [Reins](https://github.com/NoahOrejuela/Reins-Harness),
 [GraftLab](https://github.com/NoahOrejuela/GraftLab) and [Fletch](https://github.com/NoahOrejuela/Fletch). You need
-Python 3.12 or newer and git. There is nothing to install. It has been tested on Linux only.
+Python 3.12 or newer and git. There is nothing to install.
 
 ```bash
 python3 -m bench fetch                                # clone the harnesses at their pinned commits
