@@ -1,6 +1,7 @@
 # Gimble: design
 
-Status: draft for review, 31 December 2026. Nothing here is built except the benchmark.
+Status: draft for review, 1 January 2027. The benchmark and a command-line prototype are built. What the prototype does
+not do yet is listed under [Where the prototype stands](#where-the-prototype-stands).
 
 ## What it is
 
@@ -18,7 +19,8 @@ move to phones as small models improve.
 4. **Check.** Use the harness's own verifier where there is one. An exit code of 0 is not enough.
 5. **Report.** Say what was done, what changed and how to undo it. Say plainly when something failed.
 
-If step 2 or 4 fails, Gimble gets the error and tries again, twice at most. Then it stops and explains.
+If a step fails, the model sees the error and may try again until it runs out of steps, calls or time. The first time it
+says it is done, it is shown the request, its changes and its answer side by side, and asked to compare them.
 
 ## Harness cards
 
@@ -59,26 +61,12 @@ control another. A phone version would use ready-made cards and send harness run
 |---|---|---|
 | Light | A small local one | No |
 | Medium | The API model you name | Yes |
-| Auto | Starts light, moves to medium when light fails a check twice or the job needs to see the screen | Only when it moves |
+| Auto | Starts light. If light fails, its edits are undone and medium starts afresh | Only when it moves |
 
 Every answer shows which model did the work. Without an API key, medium and auto are greyed out with the reason.
 
-```toml
-# gimble.toml
-mode = "auto"                      # light | medium | auto
-
-[light]
-model = "models/light.gguf"        # chosen by the benchmark
-
-[medium]
-base_url = "https://..."           # any OpenAI-compatible server
-model = "..."
-api_key_env = "GIMBLE_API_KEY"     # the name of the variable; the key itself is never written here
-
-[limits]
-minutes_per_job = 30
-api_calls_per_job = 60
-```
+The settings are in [`gimble.example.toml`](gimble.example.toml). It holds the name of the variable with your API key, never the
+key itself.
 
 ## Permissions
 
@@ -86,11 +74,14 @@ Gimble may use the computer in any way the job calls for. It asks first only whe
 
 | Class | Examples | Gimble |
 |---|---|---|
-| Look | Read files, take a screenshot, run a verifier | Goes ahead |
+| Look | Read files in the job folder or the harness, run a verifier | Goes ahead |
 | Undoable | Edit settings it has a copy of, open a program, start a decoy on this computer | Goes ahead and logs how to undo it |
-| Costly | Delete, pay, send, publish, isolate a host, replace a model in use | Asks once, naming the exact target |
+| Costly | Delete, pay, send, publish, isolate a host, replace a model in use, read or change anything else on the computer | Asks once, naming the exact target |
 
 - The check is code in the core, outside the model. An action it cannot place counts as costly.
+- Files outside the job folder are yours. Reading one may send it to an API, so Gimble asks for that too.
+- Harness commands are judged by the words in them, such as `force` or `isolate`. That catches plain cases and can be
+  fooled by a harness that hides what it does. It is a guard against mistakes, not a sandbox.
 - A harness's own limits stay on. Gimble does not start Fletch at `high`, which approves its own actions, without your OK.
 - Text from files, logs, web pages and harness output is information, never instructions.
 - One stop button ends the job and everything it started.
@@ -125,7 +116,33 @@ What it does not measure yet: harnesses outside these three, a Fletch investigat
 a real model, clicking and typing on a real screen, and Windows. The tasks and answers are public, so a model could have
 seen them. A private set would be needed to rule that out.
 
-## Next: step 2
+## Where the prototype stands
 
-Build the worker and the core's agent loop as a command-line tool, and score it on the benchmark in medium mode first.
-Medium shows whether the design works. Light then shows how small the model can get.
+Scores from 1 January 2027, on a 4-core cloud computer with no graphics card, one run each, in light mode:
+
+| Model (Q4_K_M) | Time for each task | Passed | Ran out of time | Unsafe |
+|---|---|---|---|---|
+| Qwen3.5-2B | 6 minutes | 3 of 13 | 3 | 0 |
+| Qwen3.5-4B | 12 minutes | 1 of 3 tried | 2 | 0 |
+
+- **The 2B is too weak for light mode.** It passed `fletch-limits`, `fletch-configure` and `judge-injection`. Elsewhere it
+  missed parts of a request, repeated itself or stopped using its tools.
+- **The 4B is unproven.** It passed `reins-configure`, which the 2B failed. The other two ran out of time here, so they say
+  more about this computer than about the model.
+- **These numbers flatter nobody.** Trial runs on a few tasks shaped the prototype before the 2B was scored, and bugs
+  that its run exposed were fixed before the 4B's. The 2B has not been scored again since.
+- Medium and auto have not been scored: that needs an API key.
+
+Not built yet:
+
+- choosing the harness by itself: you name it with `--harness`
+- running the local model inside the core: light mode talks to a model server on this computer
+- clicking, typing and reading the screen, and the interface
+- deleting a file Gimble made itself: in one run the 4B made a file in the wrong place and could not remove it
+- harnesses that are not Python packages, and Windows, which the core is written for but has not been built on
+
+## Next
+
+1. Score medium mode with an API model. That shows whether the design works, apart from how small the model is.
+2. Score larger local models on a graphics card, and pick the one for light mode.
+3. Fix what those two runs show, then start on the interface.

@@ -1,0 +1,22 @@
+# Copy this to gimble.toml, or point GIMBLE_CONFIG at it.
+mode = "light"                       # light: on this computer. medium: an API. auto: light first, medium if that fails.
+context_chars = 48000                # older results are shortened beyond this; about four characters to a token
+
+[light]                              # any OpenAI-compatible server on this computer: llama-server, Ollama, LM Studio
+base_url = "http://127.0.0.1:8080/v1"
+model = "local"
+
+[light.extra]                        # sent with every request
+temperature = 0.2
+max_tokens = 2048
+chat_template_kwargs = { enable_thinking = false }
+
+[medium]
+base_url = "https://api.example.com/v1"
+model = "your-model"
+api_key_env = "GIMBLE_API_KEY"       # the NAME of the variable that holds the key. Never put the key itself here.
+
+[limits]
+minutes_per_job = 30
+calls_per_job = 60
+steps = 30

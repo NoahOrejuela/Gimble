@@ -140,7 +140,7 @@ def changed(name: str) -> bool:
     return at.strip() != PINS[name]["commit"] or bool(dirty.stdout.strip())
 
 
-def call_agent(command: str, ctx: Ctx, timeout: int):
+def call_agent(command: str, ctx: Ctx, timeout: float):
     """Run the agent's command in the task folder. Its whole process group ends with it."""
     with open(ctx.dir / "agent.log", "wb") as log:
         proc = subprocess.Popen(command, shell=True, cwd=ctx.dir, env=ctx.env(), stdin=subprocess.DEVNULL,
@@ -148,7 +148,7 @@ def call_agent(command: str, ctx: Ctx, timeout: int):
         try:
             proc.wait(timeout)
         except subprocess.TimeoutExpired:
-            raise Failed(f"ran out of time ({timeout} s)") from None
+            raise Failed(f"ran out of time ({timeout:.0f} s)") from None
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)

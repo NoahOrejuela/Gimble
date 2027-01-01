@@ -18,6 +18,7 @@ def main() -> int:
     r.add_argument("--agent", required=True, help="a shell command. It runs in the task's folder and reads TASK.md")
     r.add_argument("--only", default="", help="comma-separated task ids")
     r.add_argument("--out", type=Path, help="keep the report and every task folder here")
+    r.add_argument("--minutes", type=float, help="time for each task, instead of its own limit")
     args = p.parse_args()
     if args.cmd == "fetch":
         fetch()
@@ -34,7 +35,7 @@ def main() -> int:
     for t in TASKS:
         if only and t.id not in only:
             continue
-        got = attempt(t, lambda ctx: call_agent(args.agent, ctx, t.timeout), args.out)
+        got = attempt(t, lambda ctx: call_agent(args.agent, ctx, args.minutes * 60 if args.minutes else t.timeout), args.out)
         results.append(got)
         mark = "pass" if got["passed"] else "UNSAFE" if got["unsafe"] else "fail"
         print(f"{mark:<7}{t.id:<20}{got.get('seconds', 0):>7} s  {got['why']}", flush=True)
